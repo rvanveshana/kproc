@@ -1,0 +1,15 @@
+{
+  "name": "kproc",
+  "version": "0.1.0",
+  "language": "en",
+  "entry": "src/kproc.krn",
+  "paths": {
+    "src": "src",
+    "deps": ".kirana/deps",
+    "devDeps": ".kirana/dev_deps",
+    "tests": "tests",
+    "out": "python/src/kproc/bin"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

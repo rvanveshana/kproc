@@ -1,0 +1,41 @@
+# kirana: language=en
+# kproc — Pure KiranaLang native interactive process control engine.
+# Compiled via `kirana build --shared src/kproc.krn` into kproc.dll / libkproc.so / libkproc.dylib.
+
+from kirana.process import start, write, write_line, read_line, read_available, read_until, read_err_line, read_err_available, close_stdin, is_alive, kill, join
+
+def kproc_start(cmd: str) -> int:
+    return start(cmd)
+
+def kproc_write(h: int, text: str) -> int:
+    return write(h, text)
+
+def kproc_write_line(h: int, line: str) -> int:
+    return write_line(h, line)
+
+def kproc_read_line(h: int, timeout_ms: int) -> str:
+    return read_line(h, timeout_ms)
+
+def kproc_read_available(h: int, timeout_ms: int) -> str:
+    return read_available(h, timeout_ms)
+
+def kproc_read_until(h: int, marker: str, timeout_ms: int) -> str:
+    return read_until(h, marker, timeout_ms)
+
+def kproc_read_err_line(h: int, timeout_ms: int) -> str:
+    return read_err_line(h, timeout_ms)
+
+def kproc_read_err_available(h: int, timeout_ms: int) -> str:
+    return read_err_available(h, timeout_ms)
+
+def kproc_is_alive(h: int) -> bool:
+    return is_alive(h)
+
+def kproc_close_stdin(h: int) -> int:
+    return close_stdin(h)
+
+def kproc_kill(h: int) -> int:
+    return kill(h)
+
+def kproc_join(h: int) -> int:
+    return join(h)

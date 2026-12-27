@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kproc"
+version = "0.1.0"
+description = "High-performance interactive OS process & console control with reliable millisecond timeouts, direct prompt waiting (read_until), regex expect, and asyncio support — powered by KiranaLang."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [
+  { name = "Ravikirana Byadarahalli" }
+]
+keywords = ["process", "subprocess", "interactive", "expect", "pexpect", "console", "kiranalang", "automation"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Libraries",
+  "Topic :: System :: Shells",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/rvanveshana/kproc"
+Repository = "https://github.com/rvanveshana/kproc"
+Issues = "https://github.com/rvanveshana/kproc/issues"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+kproc = ["py.typed", "bin/*.dll", "bin/*.so", "bin/*.dylib"]
