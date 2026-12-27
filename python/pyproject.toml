@@ -36,6 +36,9 @@ dependencies = []
 Homepage = "https://github.com/rvanveshana/kproc"
 Repository = "https://github.com/rvanveshana/kproc"
 Issues = "https://github.com/rvanveshana/kproc/issues"
+KiranaLang = "https://rvanveshana.github.io/kiranalang/"
+"KiranaLang Source" = "https://github.com/rvanveshana/kiranalang"
+Sponsor = "https://rvanveshana.com/"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

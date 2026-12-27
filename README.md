@@ -186,17 +186,21 @@ print(res.ok, res.exit_code, res.stdout.strip())  # True 0 42
 
 ---
 
-## Building from KiranaLang Source
+## Built with KiranaLang
 
-The native engine is written in pure KiranaLang ([src/kproc.krn](src/kproc.krn)) and compiled to shared libraries using `kirana build --shared`:
+`kproc`'s native cross-platform engine is written in pure **[KiranaLang](https://rvanveshana.github.io/kiranalang/)** ([src/kproc.krn](src/kproc.krn)) and compiled directly to native `.dll`/`.so`/`.dylib` libraries using `kirana build --shared` — zero C code required:
 
 ```powershell
 ./scripts/build_native.ps1 -AllTargets
 ```
 
+- **KiranaLang Documentation:** https://rvanveshana.github.io/kiranalang/
+- **KiranaLang GitHub Repository:** https://github.com/rvanveshana/kiranalang
+- **KiranaLang Browser WASM Playground:** https://rvanveshana.github.io/kiranalang/playground/
+
 ## Author, Sponsor & License
 
 - **Author:** Ravikirana Byadarahalli
 - **Sponsor:** [RV Anveshana](https://rvanveshana.com/)
-- **Engine:** [KiranaLang](https://rvanveshana.github.io/kiranalang/)
+- **Powered by:** [KiranaLang](https://rvanveshana.github.io/kiranalang/) ([GitHub](https://github.com/rvanveshana/kiranalang))
 - **License:** [MIT](LICENSE)
