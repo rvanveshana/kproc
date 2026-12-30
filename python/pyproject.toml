@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kproc"
-version = "0.1.1"
+version = "0.1.2"
 description = "High-performance interactive OS process & console control with reliable millisecond timeouts, direct prompt waiting (read_until), regex expect, and asyncio support — powered by KiranaLang."
 readme = "README.md"
 license = { text = "MIT" }
