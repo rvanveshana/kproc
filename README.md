@@ -165,6 +165,16 @@ print(res.ok, res.exit_code, res.stdout.strip())  # True 0 42
 
 ---
 
+## Documentation
+
+| Guide | Topics Covered |
+| :--- | :--- |
+| [Architecture & Native Engine](docs/architecture.md) | Dedicated `stdout`/`stderr` reader threads, zero-shift head-cursor buffer, OS condvar wakeups |
+| [Complete API Reference](docs/api-reference.md) | `Session`, `AsyncSession`, `run`, `expect` / `expect_any`, ANSI stripping & transcripts |
+| [Use Cases & Advantages](docs/use-cases-and-advantages.md) | AI coding agents, interactive CLI/REPL/SSH automation, Windows + Linux CI harnesses |
+
+---
+
 ## API Reference
 
 | Symbol | Description |
