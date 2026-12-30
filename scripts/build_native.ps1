@@ -13,6 +13,7 @@ New-Item -ItemType Directory -Force $OutDir | Out-Null
 Write-Host "Building native Windows x86_64 kproc.dll..." -ForegroundColor Cyan
 & $KiranaExe build --shared $Src --target x86_64-windows-gnu -o (Join-Path $OutDir "kproc.dll")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $OutDir "kproc.aot.lib"), (Join-Path $OutDir "kproc.pdb")
 
 if ($AllTargets) {
     Write-Host "Cross-compiling Linux x86_64 libkproc-linux-x86_64.so..." -ForegroundColor Cyan
