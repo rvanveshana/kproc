@@ -1,50 +1,42 @@
 # kproc
 
-**Fast, zero-dependency, cross-platform interactive OS process & console control for Python — with reliable millisecond timeouts, direct prompt waiting (`read_until`), regex `expect`, separate `stderr` streaming, and `asyncio` support.**
+**Zero-dependency, cross-platform interactive OS process & console control for Python — with true millisecond timeouts, zero-polling prompt waiting (`read_until`), regex `expect`, non-deadlocking `stderr` streaming, UTF-8/ANSI safety, and `asyncio` support.**
 
 **Author:** Ravikirana Byadarahalli · **Sponsor:** [RV Anveshana](https://rvanveshana.com/) · **Powered by:** [KiranaLang](https://rvanveshana.github.io/kiranalang/) · **License:** MIT
 
 ---
 
-## Why `kproc`? The Real Problems with Python `subprocess` & `pexpect`
+## Why `kproc` Exists
 
-Anyone who has automated interactive CLI tools, REPLs, shells, database clients, SSH sessions, AI coding agents, or long-running background workers in Python has hit the same wall with the standard library:
+Automating interactive CLI tools, REPLs, shells, database clients, test harnesses, or AI coding agents in Python usually runs straight into the sharp edges of `subprocess.Popen` and `pexpect`:
 
-1. **No reliable per-read timeout in `subprocess.Popen`**:
-   - `proc.stdout.readline()` blocks forever if the child stalls or prints a prompt without a trailing newline (e.g. `>>> `, `Password:`, `$ `).
-   - `proc.communicate(timeout=...)` only works for one-shot commands — you cannot send a second command after reading the first response.
-2. **Classic `stdout` / `stderr` pipe deadlocks**:
-   - Reading `stdout` while a child fills the OS `stderr` pipe buffer silently freezes both processes.
-3. **`pexpect` does not work natively on Windows**:
-   - `pexpect` relies on Unix `pty`/`select`, forcing Windows teams into fragile forks (`wexpect`) or completely separate OS code paths.
-4. **Polling loops waste CPU and add latency**:
-   - Workarounds using non-blocking sockets or `time.sleep(0.05)` loops add jitter, burn CPU, and still break on Windows pipes.
-5. **Boilerplate everywhere**:
-   - Every team ends up rewriting ANSI escape stripping, regex output matching, session transcripts, `asyncio` wrappers, and cleanup guards to avoid leaked child processes.
+- **`subprocess.Popen` has no per-read timeout**: `stdout.readline()` blocks forever when a child stalls or prints a prompt without a trailing newline (`>>> `, `sqlite> `, `Password:`). `communicate(timeout=...)` only works for one-shot commands.
+- **`stdout` / `stderr` pipe deadlocks**: Reading `stdout` while a child fills the OS `stderr` buffer silently hangs both processes.
+- **`pexpect` is Unix-only**: Relying on `pty` and `select` forces Windows users onto fragile forks or separate OS code paths.
+- **Polling loops add latency and burn CPU**: `time.sleep(0.05)` loops introduce jitter, waste CPU, and still miss edge cases around EOF vs. timeout vs. empty lines.
+- **Subtle stream corruption**: Naive chunk decoding corrupts multi-byte UTF-8 characters (like Kannada, CJK, or emoji) split across reads, and naive ANSI regexes miss OSC sequences (window titles, OSC 8 hyperlinks) or split escape codes.
 
----
+`kproc` solves all of these with a **native KiranaLang-compiled shared library** (`kproc.dll` / `libkproc.so` / `libkproc.dylib`) loaded via Python's built-in `ctypes`:
 
-## How `kproc` Solves Every Single One
-
-`kproc` is backed by a **native KiranaLang-compiled engine** (`kproc.dll` / `libkproc.so`) bundled directly inside the wheel. Every spawned process gets **dedicated native `stdout` and `stderr` background reader threads**, a **zero-shift head-cursor buffer**, and **OS condition-variable wakeups**:
-
-- **True millisecond timeouts on Windows, Linux, and macOS** — `read_line`, `read_available`, `read_until`, `read_err_line`, `expect`, and `expect_any` never hang.
-- **Zero-polling prompt matching (`read_until`)** — wakes up on the exact byte a prompt marker arrives.
-- **Zero pipe deadlocks** — `stdout` and `stderr` are drained concurrently on separate native threads.
-- **Zero Python dependencies** — uses Python's built-in `ctypes`; no C compiler, no `cffi`, no external runtime required. One wheel works across Python 3.9–3.13+.
-- **First-class `asyncio` (`AsyncSession`)**, regex `expect` / `expect_any`, ANSI stripping, live callbacks, and full transcripts out of the box.
+- **True OS condition-variable timeouts** on Windows, Linux, and macOS — zero busy-polling in `read_line`, `read_until`, `expect`, and `AsyncSession`.
+- **Deterministic status codes (`kirana_proc_last_status`)** — cleanly distinguishes an empty line `""` (`STATUS_OK`) from timeout (`KProcTimeoutError`) and end-of-stream (`KProcEOFError`).
+- **Dedicated native `stdout` and `stderr` reader threads** — eliminates pipe deadlocks even under multi-megabyte concurrent output.
+- **Exact `argv` preservation** — uses an ASCII Unit Separator (`\x1f`) protocol so single-argument executables with spaces (`C:\Program Files\...\tool.exe`), embedded quotes, and empty arguments are never mis-split.
+- **Safe process-tree & GC hygiene** — Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), atomic refcounted handles, context managers (`with` / `async with`), and `weakref.finalize` cleanup prevent leaked handles and orphaned child trees.
+- **Incremental UTF-8 & streaming CSI + OSC ANSI stripping** — safe even when multi-byte characters or escape codes are split across pipe reads.
+- **Zero Python dependencies** — platform-tagged wheels (`py3-none-win_amd64`, `py3-none-manylinux_2_17_x86_64`) work across Python 3.9–3.13+.
 
 ### Comparison: `kproc` vs. `subprocess.Popen` vs. `pexpect`
 
-| Feature | `kproc` | `subprocess.Popen` | `pexpect` |
+| Capability | `kproc` | `subprocess.Popen` | `pexpect` |
 | :--- | :---: | :---: | :---: |
 | **Native Windows + Linux + macOS** | **Yes** | Yes | Unix only |
-| **Reliable per-read millisecond timeout** | **Yes (native condvar)** | No (blocks forever) | Unix only |
-| **Direct prompt waiting (`read_until`)** | **Yes (zero polling)** | No | Polling / select |
+| **Per-read millisecond timeout (OS condvar)** | **Yes** | No | Unix only |
+| **Zero-polling prompt wait (`read_until`)** | **Yes** | No | Polling / select |
 | **Regex `expect` & `expect_any`** | **Yes** | No | Yes |
 | **Separate non-deadlocking `stderr` stream** | **Yes (dedicated thread)** | Deadlock-prone | Merged by default |
-| **Built-in `asyncio` support (`AsyncSession`)** | **Yes** | Manual | Limited |
-| **Built-in ANSI stripping & transcripts** | **Yes** | No | No |
+| **Lock-safe `asyncio` (`AsyncSession`)** | **Yes (`asyncio.Lock`)** | Manual | Limited |
+| **Streaming UTF-8 & CSI/OSC ANSI stripping** | **Yes** | No | No |
 | **External Python dependencies** | **0** | 0 | `ptyprocess` |
 
 ---
@@ -55,93 +47,121 @@ Anyone who has automated interactive CLI tools, REPLs, shells, database clients,
 pip install kproc
 ```
 
-No compiler, no external dependencies, and no extra setup required — prebuilt native libraries for Windows and Linux are bundled inside the package.
+Prebuilt platform wheels are published for Windows (`win_amd64`) and Linux (`manylinux_2_17_x86_64`). No C compiler or external Python dependencies are required.
 
 ---
 
-## Quick Start
+## Practical Examples
 
-### 1. Interactive Session (`read_line`, `read_until`, `expect`, `close_stdin`)
+### 1. One-Shot Command Execution (`run`)
+
+`run()` drains both `stdout` and `stderr` to EOF without truncation or pipe deadlocks, enforces a hard millisecond deadline, and kills hung children automatically:
 
 ```python
+import sys
+from kproc import run, KProcTimeoutError
+
+res = run(
+    [sys.executable, "-u", "-i"],
+    stdin_text="print(7 * 6)\n",
+    timeout_ms=4000,
+)
+print(res.ok, res.exit_code, res.stdout.strip())  # True 0 42
+
+try:
+    run([sys.executable, "-c", "import time; time.sleep(30)"], timeout_ms=200)
+except KProcTimeoutError:
+    print("Hung child terminated cleanly after 200 ms")
+```
+
+### 2. Interactive REPL & Prompt Waiting (`Session`, `read_until`, `expect`)
+
+```python
+import sys
 from kproc import Session
 
-with Session("python -u -i", timeout_ms=5000) as p:
+with Session([sys.executable, "-u", "-i"], timeout_ms=5000) as p:
     p.write_line("print(21 * 2)")
     assert p.read_line() == "42"
 
-    # Wait directly for a prompt without a trailing newline (zero polling!)
+    # Wait directly for a prompt without a trailing newline (zero polling)
     p.write_line("import sys; sys.stdout.write('READY>'); sys.stdout.flush()")
-    out = p.read_until("READY>", timeout_ms=2000)
-    assert out.endswith("READY>")
+    banner = p.read_until("READY>", timeout_ms=2000)
+    assert banner.endswith("READY>")
 
-    # Regex expect with capture groups
+    # Regex matching with capture groups
     p.write_line("print('status=OK code=200')")
     match = p.expect(r"code=(\d+)", timeout_ms=2000)
     print(match.group(1))  # "200"
 
-    # Clean EOF & exit status
+    # Race multiple outcomes at once
+    p.write_line("print('DONE_SUCCESS')")
+    idx, m2 = p.expect_any([r"ERROR_(\w+)", r"DONE_(\w+)"], timeout_ms=2000)
+    print(idx, m2.group(1))  # 1, "SUCCESS"
+
     p.close_stdin()
     assert p.join() == 0
 ```
 
-### 2. Matching Multiple Outcomes (`expect_any`)
+### 3. Timeout vs. EOF vs. Blank Lines
+
+`kproc` inspects native `kirana_proc_last_status()` on every read, so you never have to guess what an empty string means:
 
 ```python
-from kproc import Session
+import sys
+from kproc import Session, KProcEOFError, KProcTimeoutError
 
-with Session("python -u -i", timeout_ms=4000) as p:
-    p.write_line("print('DONE_SUCCESS')")
-    idx, match = p.expect_any([r"ERROR_(\w+)", r"DONE_(\w+)"], timeout_ms=2000)
-    print(idx, match.group(1))  # 1, "SUCCESS"
-    p.close_stdin()
-    p.join()
-```
-
-### 3. Separate `stderr` Streaming
-
-```python
-from kproc import Session
-
-with Session(["python", "-u", "-c", "import sys; sys.stderr.write('WARN_1\\n'); sys.stderr.flush()"]) as p:
-    print(p.read_err_line(timeout_ms=2000))  # "WARN_1"
-    p.join()
-```
-
-### 4. Reliable Timeouts (Never Hang!)
-
-```python
-from kproc import Session, KProcTimeoutError
-
-with Session("python -u -i") as p:
+with Session([sys.executable, "-u", "-c", "print('a\\n\\nb')"]) as p:
+    assert p.read_line(timeout_ms=2000) == "a"
+    assert p.read_line(timeout_ms=2000) == ""   # genuine empty line, NOT EOF
+    assert p.read_line(timeout_ms=2000) == "b"
     try:
-        p.read_until("NEVER_ARRIVES", timeout_ms=150)
+        p.read_line(timeout_ms=2000)
+    except KProcEOFError:
+        print("Clean EOF reached")
+    p.join()
+
+with Session([sys.executable, "-u", "-i"]) as p:
+    try:
+        p.read_line(timeout_ms=150)
     except KProcTimeoutError:
-        print("Timed out cleanly in ~150ms!")
+        print("Timed out cleanly; session is still alive:", p.is_alive())
 ```
 
-### 5. ANSI Stripping, Live Callbacks & Session Transcripts
+### 4. Streaming ANSI (CSI + OSC) Stripping, Callbacks & Transcripts
 
 ```python
-from kproc import Session
+import sys
+from kproc import Session, strip_ansi
 
-chunks = []
-with Session("python -u -i", strip_ansi=True, on_output=chunks.append) as p:
-    p.write_line("print('\\x1b[32mBUILD_OK\\x1b[0m')")
-    print(p.read_line(timeout_ms=2000))  # "BUILD_OK"
-    print(p.transcript)                  # Full recorded output
+seen = []
+with Session(
+    [sys.executable, "-u", "-i"],
+    timeout_ms=4000,
+    strip_ansi=True,
+    on_output=seen.append,
+) as p:
+    p.write_line("print('\\x1b]0;Build\\x07\\x1b[32mBUILD_OK\\x1b[0m')")
+    assert p.read_line(timeout_ms=2000) == "BUILD_OK"
+    print("Transcript:", p.transcript)
     p.close_stdin()
     p.join()
+
+# Standalone helper strips both CSI color codes and OSC titles/hyperlinks:
+assert strip_ansi("\x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\") == "docs"
 ```
 
-### 6. Concurrent `asyncio` Interactive Sessions (`AsyncSession`)
+### 5. Concurrent `asyncio` Sessions (`AsyncSession`)
+
+`AsyncSession` uses separate `asyncio.Lock` instances for reads and writes so concurrent tasks sharing a session never corrupt buffers, while writes can still wake an awaiting `expect()` or `read_line()`:
 
 ```python
 import asyncio
+import sys
 from kproc import AsyncSession
 
 async def worker(n: int) -> int:
-    async with AsyncSession("python -u -i", timeout_ms=4000) as p:
+    async with AsyncSession([sys.executable, "-u", "-i"], timeout_ms=4000) as p:
         await p.write_line(f"print({n} * 10)")
         line = await p.read_line(timeout_ms=2000)
         await p.close_stdin()
@@ -149,19 +169,45 @@ async def worker(n: int) -> int:
         return int(line.strip())
 
 async def main():
-    print(await asyncio.gather(worker(3), worker(7)))  # [30, 70]
+    results = await asyncio.gather(worker(3), worker(7), worker(11))
+    print(results)  # [30, 70, 110]
 
 asyncio.run(main())
 ```
 
-### 7. One-Shot Command Execution (`run`)
+---
 
-```python
-from kproc import run
+## Building from Source (Windows, Linux, macOS)
 
-res = run(["python", "-u", "-i"], stdin_text="print(7 * 6)\n", timeout_ms=4000)
-print(res.ok, res.exit_code, res.stdout.strip())  # True 0 42
+Compiled native binaries are **not** committed to git. To build locally from pure KiranaLang source ([src/kproc.krn](src/kproc.krn)), install the [KiranaLang](https://github.com/rvanveshana/kiranalang) compiler and run the platform build script:
+
+### Windows (PowerShell)
+
+```powershell
+# Build python/src/kproc/bin/kproc.dll using kirana on PATH (or pass -KiranaExe)
+.\scripts\build_native.ps1
+
+# Run KiranaLang + Python tests
+kirana test
+cd python
+$env:PYTHONPATH = "src"
+pytest -v
 ```
+
+### Linux & macOS (Bash)
+
+```bash
+# Build python/src/kproc/bin/libkproc-linux-<arch>.so or libkproc-macos-<arch>.dylib
+chmod +x scripts/build_native.sh
+./scripts/build_native.sh
+
+# Run KiranaLang + Python tests
+kirana test
+cd python
+PYTHONPATH=src pytest -v
+```
+
+You can also point `kproc` at any custom shared library location via the `KPROC_LIB` environment variable (e.g. `KPROC_LIB=/opt/lib/libkproc.so`).
 
 ---
 
@@ -169,44 +215,11 @@ print(res.ok, res.exit_code, res.stdout.strip())  # True 0 42
 
 | Guide | Topics Covered |
 | :--- | :--- |
-| [Architecture & Native Engine](docs/architecture.md) | Dedicated `stdout`/`stderr` reader threads, zero-shift head-cursor buffer, OS condvar wakeups |
-| [Complete API Reference](docs/api-reference.md) | `Session`, `AsyncSession`, `run`, `expect` / `expect_any`, ANSI stripping & transcripts |
-| [Use Cases & Advantages](docs/use-cases-and-advantages.md) | AI coding agents, interactive CLI/REPL/SSH automation, Windows + Linux CI harnesses |
+| [Complete API Reference](docs/api-reference.md) | `Session`, `AsyncSession`, `run`, `expect` / `expect_regex` / `expect_any`, `AnsiStripper`, exceptions & status codes |
+| [Architecture & Native Engine](docs/architecture.md) | KiranaLang AOT engine, refcounted handles, Windows Job Objects, condvar wakeups, `\x1f` exact-argv protocol |
+| [Use Cases & Advantages](docs/use-cases-and-advantages.md) | AI coding agents, interactive CLI/REPL testing, Windows + Linux CI harnesses |
 
 ---
-
-## API Reference
-
-| Symbol | Description |
-| :--- | :--- |
-| `Session(command, timeout_ms=5000, strip_ansi=False, on_output=None, on_error=None)` | Synchronous interactive process session (context manager) |
-| `AsyncSession(...)` | `asyncio`-compatible interactive process session (`async with`) |
-| `p.write(text)` / `p.write_line(line)` | Write and flush immediately to child `stdin` |
-| `p.read_line(timeout_ms=...)` | Read next `stdout` line (strips `\r\n`) or raise `KProcTimeoutError` |
-| `p.read_available(timeout_ms=...)` | Read currently buffered `stdout` (even without `\n`) |
-| `p.read_until(marker, timeout_ms=...)` | Native zero-polling wait until exact `marker` appears |
-| `p.expect(pattern, timeout_ms=...)` | Regex match returning `ExpectMatch` (`before`, `matched`, `group(i)`) |
-| `p.expect_any(patterns, timeout_ms=...)` | Match first of multiple regexes, returning `(index, ExpectMatch)` |
-| `p.read_err_line(timeout_ms=...)` / `p.read_err_available(timeout_ms=...)` | Read child `stderr` independently |
-| `p.is_alive()` | Non-blocking check whether child process is still running |
-| `p.close_stdin()` | Send EOF to child `stdin` without killing or blocking |
-| `p.kill()` / `p.join()` | Terminate immediately or wait for clean exit code |
-| `run(command, stdin_text="", timeout_ms=5000, strip_ansi=False)` | One-shot execution returning `ProcessResult(exit_code, ok, stdout, stderr)` |
-| `strip_ansi(text)` | Strip ANSI escape sequences from text |
-
----
-
-## Built with KiranaLang
-
-`kproc`'s native cross-platform engine is written in pure **[KiranaLang](https://rvanveshana.github.io/kiranalang/)** ([src/kproc.krn](src/kproc.krn)) and compiled directly to native `.dll`/`.so`/`.dylib` libraries using `kirana build --shared` — zero C code required:
-
-```powershell
-./scripts/build_native.ps1 -AllTargets
-```
-
-- **KiranaLang Documentation:** https://rvanveshana.github.io/kiranalang/
-- **KiranaLang GitHub Repository:** https://github.com/rvanveshana/kiranalang
-- **KiranaLang Browser WASM Playground:** https://rvanveshana.github.io/kiranalang/playground/
 
 ## Author, Sponsor & License
 
@@ -214,6 +227,7 @@ print(res.ok, res.exit_code, res.stdout.strip())  # True 0 42
 - **Sponsor:** [RV Anveshana](https://rvanveshana.com/)
 - **Powered by:** [KiranaLang](https://rvanveshana.github.io/kiranalang/) ([GitHub](https://github.com/rvanveshana/kiranalang))
 - **License:** [MIT](LICENSE)
+
 ---
 
 ## Sponsors & Support
@@ -227,4 +241,4 @@ print(res.ok, res.exit_code, res.stdout.strip())  # True 0 42
 
 ## Contributing
 
-Contributions of every kind — bug fixes, new features, tests, benchmarks, documentation improvements, and examples — are warmly welcomed! See **[CONTRIBUTING.md](CONTRIBUTING.md)** to get started, or support the project for free by starring the repository and sharing your feedback.
+Contributions — bug fixes, tests, platform improvements, and documentation — are warmly welcomed. See **[CONTRIBUTING.md](CONTRIBUTING.md)** to get started.
