@@ -1,0 +1,27 @@
+name: Bug Report
+description: Report a reproducible bug, crash, or incorrect behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Code snippet or exact command to reproduce the issue.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "e.g. Windows 11 / Ubuntu 24.04, KiranaLang v0.6.0"
+    validations:
+      required: true
