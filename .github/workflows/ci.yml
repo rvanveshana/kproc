@@ -17,10 +17,12 @@ jobs:
           - os: windows-latest
             target: windows-x86_64
             ext: ".exe"
+            shlib_ext: ".dll"
             plat_tag: "win_amd64"
           - os: ubuntu-latest
             target: linux-x86_64
             ext: ""
+            shlib_ext: ".so"
             plat_tag: "manylinux_2_17_x86_64"
 
     steps:
@@ -40,26 +42,37 @@ jobs:
           set -euo pipefail
           KIRANA_DIR="${RUNNER_TEMP}/kirana_bin"
           mkdir -p "${KIRANA_DIR}"
+          NEED_SOURCE=1
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
             URL="https://github.com/rvanveshana/kiranalang/releases/latest/download/kirana-${{ matrix.target }}.zip"
             if curl -fsSL "$URL" -o "${RUNNER_TEMP}/kirana.zip"; then
               pwsh -NoProfile -Command "Expand-Archive -Path '${RUNNER_TEMP}/kirana.zip' -DestinationPath '${KIRANA_DIR}' -Force"
-            else
-              git clone --depth 1 https://github.com/rvanveshana/kiranalang.git "${RUNNER_TEMP}/kiranalang"
-              (cd "${RUNNER_TEMP}/kiranalang" && zig build -Doptimize=ReleaseSafe -Dcpu=baseline)
-              cp "${RUNNER_TEMP}/kiranalang/zig-out/bin/kirana.exe" "${KIRANA_DIR}/"
-              cp -r "${RUNNER_TEMP}/kiranalang/lib" "${KIRANA_DIR}/"
+              NEED_SOURCE=0
             fi
           else
             URL="https://github.com/rvanveshana/kiranalang/releases/latest/download/kirana-${{ matrix.target }}.tar.gz"
             if curl -fsSL "$URL" -o "${RUNNER_TEMP}/kirana.tar.gz"; then
               tar -xzf "${RUNNER_TEMP}/kirana.tar.gz" -C "${KIRANA_DIR}"
-            else
-              git clone --depth 1 https://github.com/rvanveshana/kiranalang.git "${RUNNER_TEMP}/kiranalang"
-              (cd "${RUNNER_TEMP}/kiranalang" && zig build -Doptimize=ReleaseSafe -Dcpu=baseline)
-              cp "${RUNNER_TEMP}/kiranalang/zig-out/bin/kirana" "${KIRANA_DIR}/"
-              cp -r "${RUNNER_TEMP}/kiranalang/lib" "${KIRANA_DIR}/"
+              NEED_SOURCE=0
             fi
+          fi
+          if [ "$NEED_SOURCE" -eq 0 ]; then
+            PROBE_SRC="${RUNNER_TEMP}/probe_kproc.krn"
+            PROBE_LIB="${RUNNER_TEMP}/probe_kproc${{ matrix.shlib_ext }}"
+            printf 'from kirana.process import is_alive\ndef probe() -> int:\n    return is_alive(-1)\n' > "${PROBE_SRC}"
+            if ! "${KIRANA_DIR}/kirana${{ matrix.ext }}" build --shared "${PROBE_SRC}" -o "${PROBE_LIB}" >/dev/null 2>&1 || \
+               ! python -c "import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); sys.exit(0 if hasattr(lib, 'kirana_proc_last_status') else 1)" "${PROBE_LIB}"; then
+              echo "Prebuilt KiranaLang release lacks kirana_proc_last_status export; building from kiranalang main..."
+              NEED_SOURCE=1
+            fi
+            rm -f "${PROBE_SRC}" "${PROBE_LIB}" "${RUNNER_TEMP}/probe_kproc.lib" "${RUNNER_TEMP}/probe_kproc.pdb"
+          fi
+          if [ "$NEED_SOURCE" -eq 1 ]; then
+            rm -rf "${KIRANA_DIR:?}"/* "${RUNNER_TEMP}/kiranalang"
+            git clone --depth 1 https://github.com/rvanveshana/kiranalang.git "${RUNNER_TEMP}/kiranalang"
+            (cd "${RUNNER_TEMP}/kiranalang" && zig build -Doptimize=ReleaseSafe -Dcpu=baseline)
+            cp "${RUNNER_TEMP}/kiranalang/zig-out/bin/kirana${{ matrix.ext }}" "${KIRANA_DIR}/"
+            cp -r "${RUNNER_TEMP}/kiranalang/lib" "${KIRANA_DIR}/"
           fi
           echo "KIRANA_EXE=${KIRANA_DIR}/kirana${{ matrix.ext }}" >> "$GITHUB_ENV"
 
