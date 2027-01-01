@@ -1,6 +1,6 @@
 {
   "name": "kproc",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "language": "en",
   "entry": "src/kproc.krn",
   "paths": {
