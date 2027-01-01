@@ -1,0 +1,96 @@
+# kirana: language=en
+## tests.kproc_test — KiranaLang unit tests for the `src/kproc.krn` C-ABI wrapper layer.
+
+from kirana.testing import TestSuite, assert_eq, assert_false, assert_true
+from kirana.process import run_cmd, start, write, write_line, close_stdin, kill
+from kproc import kproc_start, kproc_write, kproc_write_line, kproc_close_stdin
+from kproc import kproc_read_line, kproc_read_available, kproc_read_until
+from kproc import kproc_read_err_line, kproc_read_err_available
+from kproc import kproc_is_alive, kproc_kill, kproc_join
+
+suite = TestSuite("kproc_kirana_layer")
+
+def _find_python() -> str:
+    try:
+        r = run_cmd(["python3", "--version"], 3000)
+        if r.get("ok"):
+            return "python3"
+    except err:
+        _ = err
+    return "python"
+
+PY = _find_python()
+
+def _t_exports_present():
+    assert_true(kproc_start != none)
+    assert_true(kproc_write != none)
+    assert_true(kproc_write_line != none)
+    assert_true(kproc_read_line != none)
+    assert_true(kproc_read_available != none)
+    assert_true(kproc_read_until != none)
+    assert_true(kproc_read_err_line != none)
+    assert_true(kproc_read_err_available != none)
+    assert_true(kproc_is_alive != none)
+    assert_true(kproc_close_stdin != none)
+    assert_true(kproc_kill != none)
+    assert_true(kproc_join != none)
+
+def _t_interactive_read_line_read_until_and_join():
+    h = start([PY, "-u", "-i"])
+    assert_true(h >= 0)
+    assert_true(kproc_is_alive(h))
+
+    write_line(h, "print(6 * 7)")
+    assert_eq(kproc_read_line(h, 4000), "42")
+
+    write(h, "import sys; sys.stdout.write('READY>'); sys.stdout.flush()\n")
+    got = kproc_read_until(h, "READY>", 4000)
+    assert_true(got.find("READY>") >= 0)
+
+    close_stdin(h)
+    code = kproc_join(h)
+    assert_eq(code, 0)
+
+def _t_stdout_available_and_stderr_streams():
+    p1 = "import sys; sys.stdout.write('OUT_CHUNK'); sys.stdout.flush(); "
+    p2 = "sys.stderr.write('ERR_1\\nERR_2\\n'); sys.stderr.flush()"
+    h = start([PY, "-u", "-c", p1 + p2])
+    assert_true(h >= 0)
+
+    out = kproc_read_available(h, 4000)
+    assert_eq(out, "OUT_CHUNK")
+
+    err1 = kproc_read_err_line(h, 4000)
+    assert_eq(err1, "ERR_1")
+    err_rest = kproc_read_err_available(h, 4000)
+    assert_true(err_rest.find("ERR_2") >= 0)
+
+    assert_eq(kproc_join(h), 0)
+
+def _t_read_timeout_and_kill():
+    h = start([PY, "-u", "-c", "import time; time.sleep(10)"])
+    assert_true(h >= 0)
+    assert_true(kproc_is_alive(h))
+
+    timed_out = false
+    try:
+        res = kproc_read_line(h, 80)
+        if res == "":
+            timed_out = true
+    except err:
+        _ = err
+        timed_out = true
+    assert_true(timed_out)
+
+    kill(h)
+
+def _t_nonzero_exit_code():
+    h = start([PY, "-u", "-c", "import sys; sys.exit(17)"])
+    assert_eq(kproc_join(h), 17)
+
+suite.test("all 12 kproc C-ABI wrapper functions are exported", _t_exports_present)
+suite.test("interactive read_line, read_until, is_alive, and join", _t_interactive_read_line_read_until_and_join)
+suite.test("stdout read_available and stderr streaming", _t_stdout_available_and_stderr_streams)
+suite.test("read timeout and kill on sleeping child", _t_read_timeout_and_kill)
+suite.test("nonzero exit code returned by kproc_join", _t_nonzero_exit_code)
+suite.finish()

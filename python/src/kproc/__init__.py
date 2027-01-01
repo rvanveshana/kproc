@@ -1,6 +1,7 @@
 """kproc — High-performance interactive process & console control powered by KiranaLang."""
 
-from .ansi import strip_ansi
+from ._native import STATUS_EOF, STATUS_ERROR, STATUS_OK, STATUS_TIMEOUT
+from .ansi import AnsiStripper, strip_ansi
 from .async_session import AsyncSession
 from .exceptions import (
     KProcClosedError,
@@ -19,8 +20,13 @@ __all__ = [
     "AsyncSession",
     "ExpectMatch",
     "ProcessResult",
+    "AnsiStripper",
     "run",
     "strip_ansi",
+    "STATUS_OK",
+    "STATUS_TIMEOUT",
+    "STATUS_EOF",
+    "STATUS_ERROR",
     "KProcError",
     "KProcSpawnError",
     "KProcTimeoutError",

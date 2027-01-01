@@ -1,41 +1,90 @@
 # kirana: language=en
-# kproc — Pure KiranaLang native interactive process control engine.
-# Compiled via `kirana build --shared src/kproc.krn` into kproc.dll / libkproc.so / libkproc.dylib.
+## kproc — Pure KiranaLang native interactive process control engine.
+##
+## Compiled via `kirana build --shared src/kproc.krn` into `kproc.dll`,
+## `libkproc.so`, or `libkproc.dylib` with C-ABI exports and `kirana_proc_last_status`.
 
-from kirana.process import start, write, write_line, read_line, read_available, read_until, read_err_line, read_err_available, close_stdin, is_alive, kill, join
+from kirana.process import start, write, write_line, close_stdin
+from kirana.process import read_line, read_available, read_until
+from kirana.process import read_err_line, read_err_available
+from kirana.process import is_alive, kill, join
 
+## Spawns an interactive child process with piped stdin, stdout, and stderr.
+## @param cmd: Encoded command line or unit-separator (`\x1f`) delimited argv string.
+## @returns Non-negative process handle on success, or `-1` on spawn failure.
 def kproc_start(cmd: str) -> int:
     return start(cmd)
 
+## Writes raw UTF-8 text to the child process stdin and flushes immediately.
+## @param h: Process handle returned by `kproc_start`.
+## @param text: Text payload to send to stdin.
+## @returns `0` on success, or `-1` if the handle is invalid or stdin is closed.
 def kproc_write(h: int, text: str) -> int:
     return write(h, text)
 
+## Writes a UTF-8 line followed by a newline to child stdin and flushes immediately.
+## @param h: Process handle returned by `kproc_start`.
+## @param line: Line payload (without trailing newline) to send to stdin.
+## @returns `0` on success, or `-1` if the handle is invalid or stdin is closed.
 def kproc_write_line(h: int, line: str) -> int:
     return write_line(h, line)
 
+## Reads the next line from child stdout within `timeout_ms` milliseconds.
+## @param h: Process handle returned by `kproc_start`.
+## @param timeout_ms: Maximum wait duration in milliseconds.
+## @returns Line text without trailing CR/LF, or `""` on timeout/EOF (check `kirana_proc_last_status`).
 def kproc_read_line(h: int, timeout_ms: int) -> str:
     return read_line(h, timeout_ms)
 
+## Reads all currently buffered bytes from child stdout within `timeout_ms` milliseconds.
+## @param h: Process handle returned by `kproc_start`.
+## @param timeout_ms: Maximum wait duration in milliseconds.
+## @returns Buffered stdout chunk, or `""` on timeout/EOF (check `kirana_proc_last_status`).
 def kproc_read_available(h: int, timeout_ms: int) -> str:
     return read_available(h, timeout_ms)
 
+## Blocks until `marker` appears on child stdout or `timeout_ms` milliseconds elapse.
+## @param h: Process handle returned by `kproc_start`.
+## @param marker: Exact substring prompt or sentinel marker to wait for.
+## @param timeout_ms: Maximum wait duration in milliseconds.
+## @returns Captured text up to and including `marker`, or partial/empty output on timeout/EOF.
 def kproc_read_until(h: int, marker: str, timeout_ms: int) -> str:
     return read_until(h, marker, timeout_ms)
 
+## Reads the next line from child stderr within `timeout_ms` milliseconds.
+## @param h: Process handle returned by `kproc_start`.
+## @param timeout_ms: Maximum wait duration in milliseconds.
+## @returns Stderr line without trailing CR/LF, or `""` on timeout/EOF.
 def kproc_read_err_line(h: int, timeout_ms: int) -> str:
     return read_err_line(h, timeout_ms)
 
+## Reads all currently buffered bytes from child stderr within `timeout_ms` milliseconds.
+## @param h: Process handle returned by `kproc_start`.
+## @param timeout_ms: Maximum wait duration in milliseconds.
+## @returns Buffered stderr chunk, or `""` on timeout/EOF.
 def kproc_read_err_available(h: int, timeout_ms: int) -> str:
     return read_err_available(h, timeout_ms)
 
+## Checks whether the child process is still running without blocking.
+## @param h: Process handle returned by `kproc_start`.
+## @returns `true` if the process is still alive, `false` otherwise.
 def kproc_is_alive(h: int) -> bool:
     return is_alive(h)
 
+## Closes the child process stdin pipe to signal EOF without killing the child.
+## @param h: Process handle returned by `kproc_start`.
+## @returns `0` on success, or `-1` if the handle is invalid.
 def kproc_close_stdin(h: int) -> int:
     return close_stdin(h)
 
+## Forcefully terminates the child process tree and releases its handle.
+## @param h: Process handle returned by `kproc_start`.
+## @returns `0` on success, or `-1` if the handle is invalid.
 def kproc_kill(h: int) -> int:
     return kill(h)
 
+## Closes stdin, waits for the child process to exit, and releases its handle.
+## @param h: Process handle returned by `kproc_start`.
+## @returns Child numeric exit code (negative signal number on POSIX signals), or `-1` on error.
 def kproc_join(h: int) -> int:
     return join(h)

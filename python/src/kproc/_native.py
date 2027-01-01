@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import os
 import platform
+import shlex
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence, Tuple, Union
 
 from .exceptions import KProcError
 
+# Exact status codes exported by `kirana_proc_last_status(handle)` in `aot_proc_rt.zig`.
+STATUS_OK = 0
+STATUS_TIMEOUT = 1
+STATUS_EOF = 2
+STATUS_ERROR = -1
+
+_UNIT_SEP = "\x1f"
 _LIB_INSTANCE: Optional["_NativeKProc"] = None
 
 
@@ -31,24 +40,71 @@ def _candidate_library_names() -> list[str]:
 
 
 def _resolve_library_path() -> Path:
-    override = os.environ.get("KPROC_LIB_PATH")
-    if override:
-        p = Path(override)
-        if p.is_file():
-            return p
-        raise KProcError(f"KPROC_LIB_PATH does not exist: {p}")
+    for env_name in ("KPROC_LIB", "KPROC_LIB_PATH"):
+        override = os.environ.get(env_name)
+        if override:
+            p = Path(override)
+            if p.is_file():
+                return p
+            raise KProcError(f"{env_name} does not exist: {p}")
 
-    bin_dir = Path(__file__).resolve().parent / "bin"
-    for name in _candidate_library_names():
-        candidate = bin_dir / name
-        if candidate.is_file():
-            return candidate
+    pkg_dir = Path(__file__).resolve().parent
+    names = _candidate_library_names()
+    checked: list[str] = []
+    for subdir in ("bin", "_bin"):
+        bin_dir = pkg_dir / subdir
+        for name in names:
+            candidate = bin_dir / name
+            checked.append(str(candidate))
+            if candidate.is_file():
+                return candidate
 
-    checked = ", ".join(str(bin_dir / n) for n in _candidate_library_names())
+    found = ctypes.util.find_library("kproc")
+    if found:
+        return Path(found)
+
     raise KProcError(
-        f"Native kproc library not found (checked: {checked}). "
-        "Run scripts/build_native.ps1 or set KPROC_LIB_PATH."
+        f"Native kproc library not found (checked: {', '.join(checked)}). "
+        "Build it with scripts/build_native.ps1 (Windows) or scripts/build_native.sh (Linux/macOS), "
+        "or set the KPROC_LIB environment variable."
     )
+
+
+def encode_argv(command: Union[str, os.PathLike[str], Sequence[Union[str, os.PathLike[str]]]]) -> str:
+    """Encode a command string or argv sequence using the `\\x1f`-prefixed exact-argv protocol.
+
+    Always prefixes the encoded string with ASCII Unit Separator (`\\x1f`) so even a
+    1-argument executable path containing spaces (e.g. `["C:\\\\Program Files\\\\tool.exe"]`)
+    is passed verbatim without whitespace splitting by the native runtime.
+    """
+    if isinstance(command, os.PathLike):
+        parts = [os.fspath(command)]
+    elif isinstance(command, str):
+        if not command.strip():
+            raise ValueError("command must be non-empty")
+        raw_parts = shlex.split(command, posix=(os.name != "nt"))
+        if os.name == "nt":
+            parts = [
+                p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in ('"', "'") else p
+                for p in raw_parts
+            ]
+        else:
+            parts = raw_parts
+    else:
+        parts = [os.fspath(p) if isinstance(p, os.PathLike) else str(p) for p in command]
+
+    if not parts:
+        raise ValueError("command must be non-empty")
+
+    for idx, part in enumerate(parts):
+        if "\x00" in part:
+            raise ValueError(f"command argument {idx} contains an embedded NUL (\\x00) byte")
+        if _UNIT_SEP in part:
+            raise ValueError(
+                f"command argument {idx} contains an embedded unit separator (\\x1f) character"
+            )
+
+    return _UNIT_SEP + _UNIT_SEP.join(parts)
 
 
 class _NativeKProc:
@@ -95,15 +151,27 @@ class _NativeKProc:
         lib.kirana_free_str.argtypes = [ctypes.c_void_p]
         lib.kirana_free_str.restype = None
 
+        if not hasattr(lib, "kirana_proc_last_status"):
+            raise KProcError(
+                f"Native library {lib_path} does not export 'kirana_proc_last_status'. "
+                "Please rebuild it with the latest KiranaLang compiler."
+            )
+        lib.kirana_proc_last_status.argtypes = [ctypes.c_int64]
+        lib.kirana_proc_last_status.restype = ctypes.c_int64
+
         self._lib = lib
 
-    def _take_str(self, ptr: Optional[int]) -> str:
+    def _take_bytes(self, ptr: Optional[int]) -> bytes:
         if not ptr:
-            return ""
+            return b""
         try:
-            return ctypes.string_at(ptr).decode("utf-8", errors="replace")
+            return ctypes.string_at(ptr)
         finally:
             self._lib.kirana_free_str(ptr)
+
+    def last_status(self, handle: int) -> int:
+        """Return last read status for handle: 0=OK, 1=TIMEOUT, 2=EOF, -1=ERROR."""
+        return int(self._lib.kirana_proc_last_status(handle))
 
     def start(self, cmd: str) -> int:
         return int(self._lib.kproc_start(cmd.encode("utf-8")))
@@ -114,22 +182,45 @@ class _NativeKProc:
     def write_line(self, handle: int, line: str) -> int:
         return int(self._lib.kproc_write_line(handle, line.encode("utf-8")))
 
+    def read_line_bytes(self, handle: int, timeout_ms: int) -> Tuple[bytes, int]:
+        raw = self._take_bytes(self._lib.kproc_read_line(handle, timeout_ms))
+        return raw, self.last_status(handle)
+
+    def read_available_bytes(self, handle: int, timeout_ms: int) -> Tuple[bytes, int]:
+        raw = self._take_bytes(self._lib.kproc_read_available(handle, timeout_ms))
+        return raw, self.last_status(handle)
+
+    def read_until_bytes(self, handle: int, marker: bytes, timeout_ms: int) -> Tuple[bytes, int]:
+        raw = self._take_bytes(self._lib.kproc_read_until(handle, marker, timeout_ms))
+        return raw, self.last_status(handle)
+
+    def read_err_line_bytes(self, handle: int, timeout_ms: int) -> Tuple[bytes, int]:
+        raw = self._take_bytes(self._lib.kproc_read_err_line(handle, timeout_ms))
+        return raw, self.last_status(handle)
+
+    def read_err_available_bytes(self, handle: int, timeout_ms: int) -> Tuple[bytes, int]:
+        raw = self._take_bytes(self._lib.kproc_read_err_available(handle, timeout_ms))
+        return raw, self.last_status(handle)
+
     def read_line(self, handle: int, timeout_ms: int) -> str:
-        return self._take_str(self._lib.kproc_read_line(handle, timeout_ms))
+        raw, _ = self.read_line_bytes(handle, timeout_ms)
+        return raw.decode("utf-8", errors="replace")
 
     def read_available(self, handle: int, timeout_ms: int) -> str:
-        return self._take_str(self._lib.kproc_read_available(handle, timeout_ms))
+        raw, _ = self.read_available_bytes(handle, timeout_ms)
+        return raw.decode("utf-8", errors="replace")
 
     def read_until(self, handle: int, marker: str, timeout_ms: int) -> str:
-        return self._take_str(
-            self._lib.kproc_read_until(handle, marker.encode("utf-8"), timeout_ms)
-        )
+        raw, _ = self.read_until_bytes(handle, marker.encode("utf-8"), timeout_ms)
+        return raw.decode("utf-8", errors="replace")
 
     def read_err_line(self, handle: int, timeout_ms: int) -> str:
-        return self._take_str(self._lib.kproc_read_err_line(handle, timeout_ms))
+        raw, _ = self.read_err_line_bytes(handle, timeout_ms)
+        return raw.decode("utf-8", errors="replace")
 
     def read_err_available(self, handle: int, timeout_ms: int) -> str:
-        return self._take_str(self._lib.kproc_read_err_available(handle, timeout_ms))
+        raw, _ = self.read_err_available_bytes(handle, timeout_ms)
+        return raw.decode("utf-8", errors="replace")
 
     def is_alive(self, handle: int) -> bool:
         return bool(self._lib.kproc_is_alive(handle))

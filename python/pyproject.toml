@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "kproc"
 version = "0.1.2"
 description = "High-performance interactive OS process & console control with reliable millisecond timeouts, direct prompt waiting (read_until), regex expect, and asyncio support — powered by KiranaLang."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
 requires-python = ">=3.9"
 authors = [
   { name = "Ravikirana Byadarahalli" }
@@ -16,7 +16,6 @@ keywords = ["process", "subprocess", "interactive", "expect", "pexpect", "consol
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX :: Linux",
   "Operating System :: MacOS",

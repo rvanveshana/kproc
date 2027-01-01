@@ -6,4 +6,16 @@ build/
 .pytest_cache/
 .venv/
 .kirana/
-.idea
+.idea/
+python/src/kproc/bin/*.dll
+python/src/kproc/bin/*.so
+python/src/kproc/bin/*.dylib
+python/src/kproc/bin/*.lib
+python/src/kproc/bin/*.pdb
+python/src/kproc/bin/*.exp
+python/src/kproc/_bin/*.dll
+python/src/kproc/_bin/*.so
+python/src/kproc/_bin/*.dylib
+python/src/kproc/_bin/*.lib
+python/src/kproc/_bin/*.pdb
+python/src/kproc/_bin/*.exp
