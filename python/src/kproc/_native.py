@@ -1,4 +1,26 @@
-"""Zero-dependency ctypes bindings to the KiranaLang-compiled kproc native library."""
+"""Zero-dependency ``ctypes`` bindings to the KiranaLang-compiled ``kproc`` shared library.
+
+This internal module handles:
+
+1. **Shared library discovery** (:func:`_resolve_library_path`):
+   Searches ``KPROC_LIB`` / ``KPROC_LIB_PATH`` environment overrides first,
+   then platform-specific binaries inside ``kproc/bin/`` and ``kproc/_bin/``,
+   and finally falls back to ``ctypes.util.find_library("kproc")``.
+2. **Exact-argv encoding** (:func:`encode_argv`):
+   Serializes command inputs using the ``\\x1f``-prefixed ASCII Unit Separator
+   protocol expected by ``aot_proc_rt.zig``, preserving spaces, quotes, and
+   empty arguments verbatim.
+3. **C-ABI memory safety** (:class:`_NativeKProc`):
+   Declares every string-returning C export with ``restype = ctypes.c_void_p``,
+   copies bytes via ``ctypes.string_at``, and unconditionally frees the native
+   length-prefixed buffer via ``kirana_free_str(ptr)`` in a ``try/finally`` block.
+
+Status constants exported by ``kirana_proc_last_status(handle)``:
+    - ``STATUS_OK = 0``: Read succeeded (includes genuine empty lines).
+    - ``STATUS_TIMEOUT = 1``: Millisecond deadline elapsed before data matched.
+    - ``STATUS_EOF = 2``: Pipe reached end-of-stream.
+    - ``STATUS_ERROR = -1``: Invalid or closed native handle.
+"""
 
 from __future__ import annotations
 
@@ -71,11 +93,48 @@ def _resolve_library_path() -> Path:
 
 
 def encode_argv(command: Union[str, os.PathLike[str], Sequence[Union[str, os.PathLike[str]]]]) -> str:
-    """Encode a command string or argv sequence using the `\\x1f`-prefixed exact-argv protocol.
+    """Encode a command string, path, or argv sequence into the ``\\x1f``-prefixed protocol.
 
-    Always prefixes the encoded string with ASCII Unit Separator (`\\x1f`) so even a
-    1-argument executable path containing spaces (e.g. `["C:\\\\Program Files\\\\tool.exe"]`)
-    is passed verbatim without whitespace splitting by the native runtime.
+    Always prefixes the encoded payload with ASCII Unit Separator (``\\x1f``)
+    so the native KiranaLang runtime splits arguments strictly on ``\\x1f``
+    rather than whitespace. This guarantees that even a single-element command
+    containing spaces (such as ``["C:\\\\Program Files\\\\tool.exe"]``), empty
+    string arguments, or embedded quotes survive intact without shell parsing.
+
+    String inputs are split with ``shlex.split(command, posix=(os.name != "nt"))``
+    (stripping outer quotes on Windows). Passing an explicit sequence of
+    arguments is recommended whenever arguments contain paths or special syntax.
+
+    Args:
+        command: Executable path, shell-style command string, or sequence of
+            ``str`` / ``os.PathLike[str]`` arguments.
+
+    Returns:
+        A string of the form ``"\\x1f" + "\\x1f".join(parts)`` ready to pass to
+        ``kproc_start``.
+
+    Raises:
+        ValueError: If ``command`` is empty/whitespace-only, or if any argument
+            contains an embedded NUL byte (``\\x00``) or unit separator
+            (``\\x1f``).
+
+    Examples:
+        Encode a single executable path containing spaces::
+
+            >>> encode_argv(["C:\\\\Program Files\\\\My Tool\\\\tool.exe"])
+            '\\x1fC:\\\\Program Files\\\\My Tool\\\\tool.exe'
+
+        Preserve empty arguments and embedded quotes::
+
+            >>> encode_argv(["prog", "", 'say "hi"'])
+            '\\x1fprog\\x1f\\x1fsay "hi"'
+
+        Reject embedded NUL bytes or unit separators::
+
+            >>> encode_argv(["python", "bad\\x00arg"])
+            Traceback (most recent call last):
+                ...
+            ValueError: command argument 1 contains an embedded NUL (\\x00) byte
     """
     if isinstance(command, os.PathLike):
         parts = [os.fspath(command)]
@@ -108,6 +167,22 @@ def encode_argv(command: Union[str, os.PathLike[str], Sequence[Union[str, os.Pat
 
 
 class _NativeKProc:
+    """Thin ``ctypes.CDLL`` facade over the compiled KiranaLang ``kproc`` library.
+
+    Configures exact C-ABI ``argtypes`` and ``restype`` declarations for all
+    twelve ``kproc_*`` functions plus ``kirana_free_str`` and
+    ``kirana_proc_last_status``.
+
+    Args:
+        lib_path: Filesystem path to the compiled ``.dll``, ``.so``, or ``.dylib``.
+
+    Raises:
+        KProcError: If the loaded shared library does not export
+            ``kirana_proc_last_status``.
+        OSError: If ``ctypes.CDLL`` cannot load the binary (e.g. architecture
+            mismatch or missing system dependency).
+    """
+
     def __init__(self, lib_path: Path) -> None:
         self.lib_path = lib_path
         lib = ctypes.CDLL(str(lib_path))
@@ -170,72 +245,117 @@ class _NativeKProc:
             self._lib.kirana_free_str(ptr)
 
     def last_status(self, handle: int) -> int:
-        """Return last read status for handle: 0=OK, 1=TIMEOUT, 2=EOF, -1=ERROR."""
+        """Return the last native read status recorded for ``handle``.
+
+        Args:
+            handle: Native process handle returned by :meth:`start`.
+
+        Returns:
+            ``STATUS_OK`` (``0``), ``STATUS_TIMEOUT`` (``1``), ``STATUS_EOF``
+            (``2``), or ``STATUS_ERROR`` (``-1``).
+        """
         return int(self._lib.kirana_proc_last_status(handle))
 
     def start(self, cmd: str) -> int:
+        """Spawn a child process from an encoded command string and return its handle."""
         return int(self._lib.kproc_start(cmd.encode("utf-8")))
 
     def write(self, handle: int, text: str) -> int:
+        """Write UTF-8 ``text`` to child ``stdin`` and flush; returns ``0`` or ``-1``."""
         return int(self._lib.kproc_write(handle, text.encode("utf-8")))
 
     def write_line(self, handle: int, line: str) -> int:
+        """Write UTF-8 ``line`` + ``\\n`` to child ``stdin`` and flush; returns ``0`` or ``-1``."""
         return int(self._lib.kproc_write_line(handle, line.encode("utf-8")))
 
     def read_line_bytes(self, handle: int, timeout_ms: int) -> Tuple[bytes, int]:
+        """Read one raw ``stdout`` line (CR/LF stripped) and return ``(raw_bytes, status)``."""
         raw = self._take_bytes(self._lib.kproc_read_line(handle, timeout_ms))
         return raw, self.last_status(handle)
 
     def read_available_bytes(self, handle: int, timeout_ms: int) -> Tuple[bytes, int]:
+        """Read available raw ``stdout`` bytes within ``timeout_ms`` and return ``(raw_bytes, status)``."""
         raw = self._take_bytes(self._lib.kproc_read_available(handle, timeout_ms))
         return raw, self.last_status(handle)
 
     def read_until_bytes(self, handle: int, marker: bytes, timeout_ms: int) -> Tuple[bytes, int]:
+        """Read raw ``stdout`` bytes until ``marker`` matches and return ``(raw_bytes, status)``."""
         raw = self._take_bytes(self._lib.kproc_read_until(handle, marker, timeout_ms))
         return raw, self.last_status(handle)
 
     def read_err_line_bytes(self, handle: int, timeout_ms: int) -> Tuple[bytes, int]:
+        """Read one raw ``stderr`` line (CR/LF stripped) and return ``(raw_bytes, status)``."""
         raw = self._take_bytes(self._lib.kproc_read_err_line(handle, timeout_ms))
         return raw, self.last_status(handle)
 
     def read_err_available_bytes(self, handle: int, timeout_ms: int) -> Tuple[bytes, int]:
+        """Read available raw ``stderr`` bytes within ``timeout_ms`` and return ``(raw_bytes, status)``."""
         raw = self._take_bytes(self._lib.kproc_read_err_available(handle, timeout_ms))
         return raw, self.last_status(handle)
 
     def read_line(self, handle: int, timeout_ms: int) -> str:
+        """Read and UTF-8 decode one ``stdout`` line (replacement on invalid bytes)."""
         raw, _ = self.read_line_bytes(handle, timeout_ms)
         return raw.decode("utf-8", errors="replace")
 
     def read_available(self, handle: int, timeout_ms: int) -> str:
+        """Read and UTF-8 decode available ``stdout`` bytes (replacement on invalid bytes)."""
         raw, _ = self.read_available_bytes(handle, timeout_ms)
         return raw.decode("utf-8", errors="replace")
 
     def read_until(self, handle: int, marker: str, timeout_ms: int) -> str:
+        """Read and UTF-8 decode ``stdout`` up to and including ``marker``."""
         raw, _ = self.read_until_bytes(handle, marker.encode("utf-8"), timeout_ms)
         return raw.decode("utf-8", errors="replace")
 
     def read_err_line(self, handle: int, timeout_ms: int) -> str:
+        """Read and UTF-8 decode one ``stderr`` line (replacement on invalid bytes)."""
         raw, _ = self.read_err_line_bytes(handle, timeout_ms)
         return raw.decode("utf-8", errors="replace")
 
     def read_err_available(self, handle: int, timeout_ms: int) -> str:
+        """Read and UTF-8 decode available ``stderr`` bytes (replacement on invalid bytes)."""
         raw, _ = self.read_err_available_bytes(handle, timeout_ms)
         return raw.decode("utf-8", errors="replace")
 
     def is_alive(self, handle: int) -> bool:
+        """Return ``True`` if the native child process is still active."""
         return bool(self._lib.kproc_is_alive(handle))
 
     def close_stdin(self, handle: int) -> int:
+        """Close the child ``stdin`` pipe without terminating the child."""
         return int(self._lib.kproc_close_stdin(handle))
 
     def kill(self, handle: int) -> int:
+        """Terminate the child process tree and release ``handle``."""
         return int(self._lib.kproc_kill(handle))
 
     def join(self, handle: int) -> int:
+        """Close ``stdin``, wait for child exit, release ``handle``, and return exit code."""
         return int(self._lib.kproc_join(handle))
 
 
 def get_native() -> _NativeKProc:
+    """Return the process-wide cached :class:`_NativeKProc` singleton.
+
+    Resolves and loads the native ``kproc`` shared library on first call.
+
+    Returns:
+        The initialized :class:`_NativeKProc` bridge instance.
+
+    Raises:
+        KProcError: If the shared library cannot be found, if ``KPROC_LIB`` /
+            ``KPROC_LIB_PATH`` points to a missing file, or if the library does
+            not export ``kirana_proc_last_status``.
+
+    Examples:
+        Inspect which native binary ``kproc`` loaded::
+
+            from kproc._native import get_native
+
+            native = get_native()
+            print(native.lib_path)
+    """
     global _LIB_INSTANCE
     if _LIB_INSTANCE is None:
         _LIB_INSTANCE = _NativeKProc(_resolve_library_path())

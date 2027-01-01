@@ -1,8 +1,13 @@
 # kirana: language=en
-## kproc — Pure KiranaLang native interactive process control engine.
+## kproc — Native interactive process control C-ABI wrapper in KiranaLang.
 ##
-## Compiled via `kirana build --shared src/kproc.krn` into `kproc.dll`,
-## `libkproc.so`, or `libkproc.dylib` with C-ABI exports and `kirana_proc_last_status`.
+## Compiled with `kirana build --shared src/kproc.krn` into `kproc.dll`
+## (Windows), `libkproc.so` (Linux), or `libkproc.dylib` (macOS).
+##
+## In addition to the twelve `kproc_*` functions exported here, the KiranaLang
+## AOT process runtime automatically exports `kirana_proc_last_status(handle)`
+## (returning `0` = OK, `1` = TIMEOUT, `2` = EOF, `-1` = ERROR) and
+## `kirana_free_str(ptr)` for freeing heap-allocated C-ABI return strings.
 
 from kirana.process import start, write, write_line, close_stdin
 from kirana.process import read_line, read_available, read_until
@@ -10,81 +15,401 @@ from kirana.process import read_err_line, read_err_available
 from kirana.process import is_alive, kill, join
 
 ## Spawns an interactive child process with piped stdin, stdout, and stderr.
-## @param cmd: Encoded command line or unit-separator (`\x1f`) delimited argv string.
-## @returns Non-negative process handle on success, or `-1` on spawn failure.
+##
+## Launches the child directly without invoking a shell and starts two dedicated
+## native reader threads to drain `stdout` and `stderr` into independent 4 MiB
+## buffers. On Windows, the child is attached to an anonymous Job Object with
+## `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so `kproc_kill` terminates the entire
+## process tree.
+##
+## If `cmd` starts with ASCII Unit Separator (`\x1f`), the runtime splits the
+## remaining string on `\x1f` verbatim, preserving single-argument paths with
+## spaces, quotes, and empty arguments. Otherwise, `cmd` is tokenized on ASCII
+## spaces unless it contains `\x1f` elsewhere.
+##
+## @param cmd: Command line or `\x1f`-prefixed unit-separator delimited argv string.
+## @returns Non-negative integer handle on success, or `-1` if spawning fails or `cmd` is empty.
+## @note Every handle returned with value `>= 0` must eventually be released via
+## `kproc_join` or `kproc_kill` to avoid leaking OS process and pipe handles.
+## @see kproc_join
+## @see kproc_kill
+## @example Spawn an interactive Python REPL using exact argv encoding
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## if h >= 0:
+##     kproc_write_line(h, "print(6 * 7)")
+##     out = kproc_read_line(h, 2000)
+##     kproc_join(h)
+## ```
+## @example Preserve spaces in a single executable path
+## ```kirana
+## h = kproc_start("\x1fC:\\Program Files\\My Tool\\tool.exe")
+## if h >= 0:
+##     output = kproc_read_available(h, 3000)
+##     kproc_join(h)
+## ```
+## @example Handle spawn failure when an executable does not exist
+## ```kirana
+## h = kproc_start("\x1fnonexistent_tool_xyz")
+## if h < 0:
+##     print("Failed to launch child process")
+## ```
 def kproc_start(cmd: str) -> int:
     return start(cmd)
 
-## Writes raw UTF-8 text to the child process stdin and flushes immediately.
+## Writes raw UTF-8 text to the child process stdin pipe and flushes immediately.
+##
+## Does not append a trailing newline. Use this function when sending partial
+## prompts, binary-safe UTF-8 payloads, or pre-formatted multi-line input blocks.
+##
 ## @param h: Process handle returned by `kproc_start`.
-## @param text: Text payload to send to stdin.
-## @returns `0` on success, or `-1` if the handle is invalid or stdin is closed.
+## @param text: UTF-8 text payload to write to child `stdin`.
+## @returns `0` on success, or `-1` if `h` is invalid, closed, or the stdin pipe is broken.
+## @see kproc_write_line
+## @see kproc_close_stdin
+## @example Send raw text without an implicit newline
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## kproc_write(h, "print('ok')\n")
+## line = kproc_read_line(h, 2000)
+## kproc_join(h)
+## ```
+## @example Stream a multi-line payload then signal EOF
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fimport sys; print(len(sys.stdin.read()))")
+## rc = kproc_write(h, "first line\nsecond line\n")
+## if rc == 0:
+##     kproc_close_stdin(h)
+##     count = kproc_read_line(h, 2000)
+## kproc_join(h)
+## ```
+## @example Detect a closed stdin pipe
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fpass")
+## kproc_close_stdin(h)
+## rc = kproc_write(h, "late input")
+## # rc == -1 because stdin was already closed
+## kproc_join(h)
+## ```
 def kproc_write(h: int, text: str) -> int:
     return write(h, text)
 
-## Writes a UTF-8 line followed by a newline to child stdin and flushes immediately.
+## Writes a UTF-8 line followed by `\n` to child stdin and flushes immediately.
+##
+## Equivalent to writing `line` plus a single Unix newline (`\n`) and flushing
+## the pipe. Suitable for line-oriented REPLs, shells, and interactive CLIs.
+##
 ## @param h: Process handle returned by `kproc_start`.
-## @param line: Line payload (without trailing newline) to send to stdin.
-## @returns `0` on success, or `-1` if the handle is invalid or stdin is closed.
+## @param line: Line payload without a trailing newline character.
+## @returns `0` on success, or `-1` if `h` is invalid, closed, or the stdin pipe is broken.
+## @see kproc_write
+## @see kproc_read_line
+## @example Send commands to an interactive REPL
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## kproc_write_line(h, "x = 21")
+## kproc_write_line(h, "print(x * 2)")
+## answer = kproc_read_line(h, 2000)
+## kproc_join(h)
+## ```
+## @example Send an empty line to accept a default prompt value
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fval = input(); print('got:' + val)")
+## kproc_write_line(h, "")
+## reply = kproc_read_line(h, 2000)
+## kproc_join(h)
+## ```
+## @example Guard against write failure after process termination
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## kproc_kill(h)
+## rc = kproc_write_line(h, "print(1)")
+## # rc == -1 because the handle has been released
+## ```
 def kproc_write_line(h: int, line: str) -> int:
     return write_line(h, line)
 
 ## Reads the next line from child stdout within `timeout_ms` milliseconds.
+##
+## Waits on an OS condition variable until a `\n` delimiter arrives, the stream
+## reaches EOF, or `timeout_ms` milliseconds elapse. Trailing `\n` and `\r\n`
+## endings are stripped. If EOF occurs with trailing unterminated bytes in the
+## buffer, those bytes are returned first with status `0` (`OK`), and the next
+## call returns `""` with status `2` (`EOF`).
+##
 ## @param h: Process handle returned by `kproc_start`.
-## @param timeout_ms: Maximum wait duration in milliseconds.
-## @returns Line text without trailing CR/LF, or `""` on timeout/EOF (check `kirana_proc_last_status`).
+## @param timeout_ms: Maximum wait duration in milliseconds (negative values clamp to `0`).
+## @returns Line text without trailing CR/LF, or `""` on empty line, timeout, EOF, or error.
+## @note Inspect `kirana_proc_last_status(h)` from C-ABI callers to distinguish a
+## genuine empty line (`0`) from timeout (`1`), EOF (`2`), or invalid handle (`-1`).
+## @see kproc_read_available
+## @see kproc_read_until
+## @example Read sequential lines from an interactive child
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## kproc_write_line(h, "print('hello')")
+## line = kproc_read_line(h, 3000)
+## kproc_join(h)
+## ```
+## @example Handle a genuine blank line in child output
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fprint('a\\n\\nb')")
+## first = kproc_read_line(h, 2000)
+## blank = kproc_read_line(h, 2000)
+## third = kproc_read_line(h, 2000)
+## kproc_join(h)
+## ```
+## @example Time out promptly when a child produces no output
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fimport time; time.sleep(5)")
+## line = kproc_read_line(h, 100)
+## # Returns "" after ~100 ms with kirana_proc_last_status(h) == 1 (TIMEOUT)
+## kproc_kill(h)
+## ```
 def kproc_read_line(h: int, timeout_ms: int) -> str:
     return read_line(h, timeout_ms)
 
 ## Reads all currently buffered bytes from child stdout within `timeout_ms` milliseconds.
+##
+## If data is already queued in the native stdout buffer, returns immediately
+## without waiting. Otherwise sleeps on an OS condition variable until at least
+## one byte arrives, EOF is reached, or `timeout_ms` milliseconds elapse. Useful
+## for prompts without trailing newlines or incremental streaming parsers.
+##
 ## @param h: Process handle returned by `kproc_start`.
-## @param timeout_ms: Maximum wait duration in milliseconds.
-## @returns Buffered stdout chunk, or `""` on timeout/EOF (check `kirana_proc_last_status`).
+## @param timeout_ms: Maximum wait duration in milliseconds (pass `0` for a non-blocking drain).
+## @returns Buffered stdout chunk, or `""` on timeout, EOF, or invalid handle.
+## @note Check `kirana_proc_last_status(h)` to distinguish timeout (`1`) from EOF (`2`).
+## @see kproc_read_line
+## @see kproc_read_err_available
+## @example Read a prompt that does not end with a newline
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fimport sys; sys.stdout.write('PROMPT>'); sys.stdout.flush()")
+## chunk = kproc_read_available(h, 2000)
+## kproc_join(h)
+## ```
+## @example Perform a non-blocking poll with zero timeout
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## immediate = kproc_read_available(h, 0)
+## kproc_kill(h)
+## ```
+## @example Drain stdout in chunks until process exit
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fprint('chunk_1'); print('chunk_2')")
+## chunk = kproc_read_available(h, 3000)
+## kproc_join(h)
+## ```
 def kproc_read_available(h: int, timeout_ms: int) -> str:
     return read_available(h, timeout_ms)
 
-## Blocks until `marker` appears on child stdout or `timeout_ms` milliseconds elapse.
+## Blocks until exact substring `marker` appears on child stdout or `timeout_ms` elapses.
+##
+## Uses zero-polling OS condition-variable waits directly inside the native
+## buffer. When `marker` is found, consumes and returns all buffered stdout up
+## to and including the first occurrence of `marker`, leaving subsequent bytes
+## untouched for later reads.
+##
+## On timeout, returns `""` with status `1` (`TIMEOUT`) and preserves all
+## buffered bytes so a follow-up read can still inspect or match them. On EOF
+## before `marker` is seen, drains and returns any remaining partial text with
+## status `2` (`EOF`).
+##
 ## @param h: Process handle returned by `kproc_start`.
-## @param marker: Exact substring prompt or sentinel marker to wait for.
+## @param marker: Non-empty exact substring prompt or sentinel marker to match.
 ## @param timeout_ms: Maximum wait duration in milliseconds.
-## @returns Captured text up to and including `marker`, or partial/empty output on timeout/EOF.
+## @returns Text up to and including `marker`, partial text on EOF, or `""` on timeout/empty marker.
+## @note Passing an empty `marker` (`""`) returns `""` immediately.
+## @see kproc_read_line
+## @see kproc_read_available
+## @example Wait for a custom interactive prompt
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## kproc_write_line(h, "import sys; sys.stdout.write('READY>'); sys.stdout.flush()")
+## banner = kproc_read_until(h, "READY>", 3000)
+## kproc_join(h)
+## ```
+## @example Match sequential markers while preserving trailing bytes
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fprint('STEP1|STEP2')")
+## first = kproc_read_until(h, "STEP1|", 2000)
+## second = kproc_read_until(h, "STEP2", 2000)
+## kproc_join(h)
+## ```
+## @example Recover when a marker never arrives before timeout
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## got = kproc_read_until(h, "NEVER_SEEN>", 100)
+## # got == "" and kirana_proc_last_status(h) == 1 (TIMEOUT)
+## kproc_kill(h)
+## ```
 def kproc_read_until(h: int, marker: str, timeout_ms: int) -> str:
     return read_until(h, marker, timeout_ms)
 
 ## Reads the next line from child stderr within `timeout_ms` milliseconds.
+##
+## Operates on the dedicated native `stderr` buffer populated by an independent
+## reader thread, so reading `stderr` cannot deadlock against heavy `stdout`
+## traffic. Trailing `\n` and `\r\n` endings are stripped.
+##
 ## @param h: Process handle returned by `kproc_start`.
 ## @param timeout_ms: Maximum wait duration in milliseconds.
-## @returns Stderr line without trailing CR/LF, or `""` on timeout/EOF.
+## @returns Stderr line without trailing CR/LF, or `""` on empty line, timeout, EOF, or error.
+## @note Check `kirana_proc_last_status(h)` to distinguish empty line (`0`), timeout (`1`), and EOF (`2`).
+## @see kproc_read_err_available
+## @see kproc_read_line
+## @example Read diagnostic lines emitted to stderr
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fimport sys; sys.stderr.write('WARN_1\\nWARN_2\\n')")
+## first = kproc_read_err_line(h, 2000)
+## second = kproc_read_err_line(h, 2000)
+## kproc_join(h)
+## ```
+## @example Handle timeout when stderr stays silent
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fimport time; time.sleep(2)")
+## err_line = kproc_read_err_line(h, 80)
+## # err_line == "" with status 1 (TIMEOUT)
+## kproc_kill(h)
+## ```
 def kproc_read_err_line(h: int, timeout_ms: int) -> str:
     return read_err_line(h, timeout_ms)
 
 ## Reads all currently buffered bytes from child stderr within `timeout_ms` milliseconds.
+##
+## Returns immediately if bytes are already queued in the native `stderr` buffer;
+## otherwise waits on the process condition variable until bytes arrive, `stderr`
+## reaches EOF, or `timeout_ms` elapses.
+##
 ## @param h: Process handle returned by `kproc_start`.
-## @param timeout_ms: Maximum wait duration in milliseconds.
-## @returns Buffered stderr chunk, or `""` on timeout/EOF.
+## @param timeout_ms: Maximum wait duration in milliseconds (`0` for non-blocking drain).
+## @returns Buffered stderr chunk, or `""` on timeout, EOF, or invalid handle.
+## @see kproc_read_err_line
+## @see kproc_read_available
+## @example Capture a complete stderr burst
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fimport sys; sys.stderr.write('ERR_CHUNK'); sys.stderr.flush()")
+## err_chunk = kproc_read_err_available(h, 2000)
+## kproc_join(h)
+## ```
+## @example Poll stderr without blocking
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## maybe_err = kproc_read_err_available(h, 0)
+## kproc_kill(h)
+## ```
 def kproc_read_err_available(h: int, timeout_ms: int) -> str:
     return read_err_available(h, timeout_ms)
 
 ## Checks whether the child process is still running without blocking.
+##
+## On Windows, queries `GetExitCodeProcess` and checks for `STILL_ACTIVE` (259).
+## On POSIX platforms, reports `true` while the handle is open and at least one
+## stdio reader stream has not yet observed EOF. Always returns `false` for
+## invalid, killed, or joined handles.
+##
 ## @param h: Process handle returned by `kproc_start`.
-## @returns `true` if the process is still alive, `false` otherwise.
+## @returns `true` if the child process is still active, `false` otherwise.
+## @see kproc_join
+## @see kproc_kill
+## @example Poll liveness before and after termination
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## running = kproc_is_alive(h)
+## kproc_kill(h)
+## after_kill = kproc_is_alive(h)
+## ```
+## @example Invalid handle safely returns false
+## ```kirana
+## alive = kproc_is_alive(-1)
+## # alive == false
+## ```
 def kproc_is_alive(h: int) -> bool:
     return is_alive(h)
 
 ## Closes the child process stdin pipe to signal EOF without killing the child.
+##
+## Safe to call multiple times on an open handle. Use this when a child process
+## reads until `stdin` reaches EOF before flushing its final output, then read
+## the remaining stdout/stderr before calling `kproc_join`.
+##
 ## @param h: Process handle returned by `kproc_start`.
-## @returns `0` on success, or `-1` if the handle is invalid.
+## @returns `0` on success, or `-1` if `h` is invalid or already released.
+## @see kproc_write
+## @see kproc_join
+## @example Signal EOF so a filter process flushes its output
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fimport sys; print(sys.stdin.read().upper())")
+## kproc_write(h, "hello")
+## kproc_close_stdin(h)
+## out = kproc_read_line(h, 2000)
+## kproc_join(h)
+## ```
+## @example Signal clean exit to an interactive REPL
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-i")
+## kproc_close_stdin(h)
+## code = kproc_join(h)
+## ```
 def kproc_close_stdin(h: int) -> int:
     return close_stdin(h)
 
 ## Forcefully terminates the child process tree and releases its handle.
+##
+## Removes `h` from the process table, terminates the child (and on Windows
+## terminates its entire Job Object process tree via `TerminateJobObject`),
+## broadcasts the condition variable to immediately unblock any concurrent
+## readers, and decrements the internal handle reference count.
+##
 ## @param h: Process handle returned by `kproc_start`.
-## @returns `0` on success, or `-1` if the handle is invalid.
+## @returns `0` on success, or `-1` if `h` is negative.
+## @warning Once `kproc_kill` returns, `h` is invalidated and may be reused by a
+## future `kproc_start` call. Do not pass `h` to other functions afterward.
+## @see kproc_join
+## @example Abort a hung child process after a read timeout
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fimport time; time.sleep(30)")
+## _ = kproc_read_line(h, 100)
+## kproc_kill(h)
+## ```
+## @example Safely handle a negative handle value
+## ```kirana
+## rc = kproc_kill(-1)
+## # rc == -1
+## ```
 def kproc_kill(h: int) -> int:
     return kill(h)
 
 ## Closes stdin, waits for the child process to exit, and releases its handle.
+##
+## Removes `h` from the process table, closes `stdin` if still open, joins both
+## native `stdout` and `stderr` reader threads, waits for the OS child process
+## to terminate, and frees the handle state.
+##
 ## @param h: Process handle returned by `kproc_start`.
-## @returns Child numeric exit code (negative signal number on POSIX signals), or `-1` on error.
+## @returns Non-negative child exit code, negative signal number (`-sig`) if
+## terminated by a POSIX signal, or `-1` if `h` is invalid or waiting fails.
+## @note Because `kproc_join` joins the reader threads without a timeout, ensure
+## the child will exit once `stdin` closes (or call `kproc_kill` if it hangs).
+## @see kproc_close_stdin
+## @see kproc_kill
+## @example Collect a zero exit code from a clean exit
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fprint('done')")
+## _ = kproc_read_line(h, 2000)
+## code = kproc_join(h)
+## # code == 0
+## ```
+## @example Capture a non-zero exit code
+## ```kirana
+## h = kproc_start("\x1fpython\x1f-u\x1f-c\x1fimport sys; sys.exit(17)")
+## code = kproc_join(h)
+## # code == 17
+## ```
+## @example Invalid handle returns -1
+## ```kirana
+## code = kproc_join(-1)
+## # code == -1
+## ```
 def kproc_join(h: int) -> int:
     return join(h)
